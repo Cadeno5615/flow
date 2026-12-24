@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flow surf world</title>
+<meta name="claude:search" content="FLOW, an open, interactive 3D surfing world. You start on a beach with a board, walk into the water, paddle out through a channel or duck dive the whitewater, sit in the lineup, and catch and steer your own waves. Stylised ocean where every wave is shaped by the sea floor, with a headland, palms, other surfers, six boards that each ride differently, a camera that films your waves from the beach and four weather moods. A calm surf game or interactive surf film with no scores or prompts.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500&display=swap">
+<style>
+:root{color-scheme:dark;--ink:#fffaf0;--deep:#0e3440;--sand:#f3ddb8;--l:max(22px,env(safe-area-inset-left,0px));--r:max(22px,env(safe-area-inset-right,0px));--t:max(18px,env(safe-area-inset-top,0px));--b:max(24px,env(safe-area-inset-bottom,0px))}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;background:#7fa9ae;color:var(--ink);font:400 17px/1.45 Jost,Futura,"Century Gothic",sans-serif;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+button{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;min-height:48px;padding:0 4px;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radius:4px}
+#sea{outline:0;position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.veil{position:fixed;inset:0;pointer-events:none}
+#shade{background:linear-gradient(#1b3d4838,#0000 24%,#0000 70%,#08242e38)}
+#shade::after{content:'';position:absolute;inset:0;background:linear-gradient(12deg,#0a2c38cc,#0a2c3800 62%);opacity:0;transition:opacity 1.6s}#shade.deep::after{opacity:1}
+#dip{background:#0c2c36;opacity:0;transition:opacity .45s}
+#under{background:linear-gradient(#5fb8b0cc,#0a3c49f5);opacity:0;transition:opacity .5s}
+#under.half{opacity:.24}
+#under.wash{opacity:.75;transition:opacity .05s}
+.on{opacity:1!important}
+.ui{position:fixed;transition:opacity .9s;opacity:0;pointer-events:none;text-shadow:0 1px 14px #0a2a3580}
+.ui.on{pointer-events:auto}
+</style>
+</head>
+<body>
+<canvas id="sea" tabindex="-1" aria-label="A stylised beach and ocean. Move with the arrow keys or WASD, act with space"></canvas>
+<div id="shade" class="veil deep"></div><div id="under" class="veil"></div><div id="dip" class="veil"></div>
+
+<style>
+#title{left:var(--l);right:var(--r);bottom:calc(var(--b) + 2vh)}
+#title h1{font-weight:300;font-size:clamp(84px,17vw,210px);line-height:.8;letter-spacing:-.02em;margin:0 0 22px -.05em}
+#title p{margin:0 0 20px;font-size:clamp(18px,2vw,23px);max-width:22em}
+.solid{background:var(--ink);color:var(--deep);border-radius:99px;padding:0 28px;font-weight:500;text-shadow:none}
+.note{font-size:14px;line-height:1.4;opacity:.85;max-width:34em;margin:18px 0 0!important}
+</style>
+<section id="title" class="ui on">
+  <h1>Flow</h1>
+  <p id="lead">A quiet beach and a point break. Walk in whenever you like.</p>
+  <button id="enter" class="solid" disabled>Pick up your board</button>
+  <p class="note">Best with sound. This is an imagined ocean: it doesn't replace a surf lesson or local knowledge.</p>
+</section>
+
+<style>
+#bar{top:var(--t);left:var(--l);right:var(--r);display:flex;gap:22px;align-items:center}
+#bar span{flex:1;font-size:16px}
+#bar button{border-bottom:1px solid #0000}
+#bar button[aria-pressed=true]{text-decoration:underline;text-underline-offset:7px;text-decoration-thickness:1px}
+#say{left:var(--l);right:var(--r);bottom:calc(var(--b) + 12px);width:auto;pointer-events:none!important;font-size:clamp(20px,2.3vw,28px);line-height:1.25;font-weight:400;max-width:24em;text-wrap:balance}
+#say.slim{right:190px}
+#act{right:var(--r);bottom:calc(var(--b) + 10px);min-height:64px;min-width:124px;padding:0 24px;border-radius:99px;background:#0c303c8c;border:1px solid #fffaf059;font-size:18px;text-shadow:none;transition:opacity .4s,background .4s,color .4s;touch-action:none;user-select:none;-webkit-user-select:none}
+#stick{position:fixed;left:-58px;top:-58px;width:116px;height:116px;border-radius:50%;border:1px solid #fffaf04d;opacity:0;transition:opacity .35s;pointer-events:none}
+#knob{position:absolute;left:36px;top:36px;width:42px;height:42px;border-radius:50%;background:#fffaf047}
+#labels span{position:fixed;left:0;top:0;opacity:0;transition:opacity .5s;pointer-events:none;font-size:15px;line-height:1.25;width:max-content;max-width:170px;text-shadow:0 1px 8px #08242ecc;padding-left:12px;border-left:1px solid #fffaf0}
+</style>
+<nav id="bar" class="ui" aria-label="Flow">
+  <span></span>
+  <button id="quiver">Board and sky</button>
+  <button id="sound" aria-pressed="true">Sound</button>
+</nav>
+<div id="labels" aria-hidden="true"></div>
+<p id="say" class="ui" role="status" style="margin:0"></p>
+<div id="stick" aria-hidden="true"><i id="knob"></i></div>
+<button id="act" class="ui"></button>
+
+<style>
+.row{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center}
+.sheet{position:fixed;inset:auto 0 0 0;max-height:92%;overflow-y:auto;background:var(--sand);color:var(--deep);padding:22px var(--r) var(--b) var(--l);transform:translateY(102%);visibility:hidden;transition:transform .6s cubic-bezier(.2,.8,.2,1),visibility .6s}
+.sheet.open{transform:none;visibility:visible}
+.sheet button:focus-visible{outline-color:var(--deep)}
+.sheet h2{white-space:nowrap;font-weight:400;font-size:26px;margin:0;flex:1}
+.sheet .solid{background:var(--deep);color:var(--sand)}
+#boards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));max-width:760px;margin:8px auto 0;align-items:end}
+#boards button{display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0;font-size:15px;line-height:1.2}
+#boards svg{height:min(34vh,290px);width:100%;transition:transform .5s}
+#boards button[aria-pressed=true] svg{transform:translateY(-10px) rotate(4deg)}
+#boards button[aria-pressed=true],#skies button[aria-pressed=true]{text-decoration:underline;text-underline-offset:6px}
+#about{max-width:760px;margin:10px auto 18px;min-height:3em;text-align:center;text-wrap:balance}
+#help{max-width:760px;margin:12px auto 0;text-align:center}#read[aria-pressed=true]{text-decoration:underline;text-underline-offset:6px}
+#skies{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-width:760px;margin:0 auto}
+#skies button{font-size:14px;line-height:1.2;padding:0;display:flex;flex-direction:column;gap:8px}
+#skies i{display:block;width:100%;height:46px;border-radius:4px}
+
+@media(max-height:480px){#title h1{font-size:84px;margin-bottom:12px}.note{margin-top:8px!important}#title p{margin-bottom:10px}}
+@media(max-width:600px){#boards{grid-template-columns:repeat(3,minmax(0,1fr))}#boards svg{height:19vh!important}}
+@media(prefers-reduced-motion:reduce){.sheet,#boards svg{transition:none!important}}
+</style>
+<section id="gear" class="sheet" aria-label="Board and sky">
+  <div class="row"><h2>Board</h2><button id="beach">To the sand</button><button id="ride" class="solid">Done</button></div>
+  <div id="boards"></div><p id="about"></p><div id="skies"></div>
+  <p id="help"><button id="read" aria-pressed="false">Show names on the water</button></p>
+</section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="data.js"></script>
+<script src="seabed.js"></script>
+<script src="ocean.js"></script>
+<script src="coast.js"></script>
+<script src="surfer.js"></script>
+<script src="sound.js"></script>
+<script src="session.js"></script>
+</body>
+</html>
