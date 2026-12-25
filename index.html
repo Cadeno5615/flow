@@ -74,6 +74,7 @@ button:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radi
 .sheet button{touch-action:pan-y}
 .sheet button:focus-visible{outline-color:var(--deep)}
 .sheet h2{white-space:nowrap;font-weight:400;font-size:26px;margin:0;flex:1}
+#feel{display:flex;align-items:center;justify-content:center;gap:8px;margin:18px 0 0;font-size:16px}#feel span{margin-right:8px}#feel button{min-height:44px;padding:0 18px;border-radius:22px;opacity:.6}#feel button[aria-pressed=true]{opacity:1;box-shadow:inset 0 0 0 1.5px currentColor}
 .sheet .solid{background:var(--deep);color:var(--sand)}
 #boards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));max-width:760px;margin:8px auto 0;align-items:end}
 #boards button{display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0;font-size:15px;line-height:1.2}
@@ -98,6 +99,7 @@ button:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radi
 <section id="gear" class="sheet" aria-label="Board and sky">
   <div class="row"><h2>Board</h2><button id="beach">To the sand</button><button id="ride" class="solid">Done</button></div>
   <div id="boards"></div><p id="about"></p><div id="skies"></div>
+  <p id="feel" role="group" aria-label="How surfing feels"><span>Surfing</span><button data-feel="1" aria-pressed="true">Relaxed</button><button data-feel="0" aria-pressed="false">Classic</button></p>
   <p id="help"><button id="read" aria-pressed="false">Show names on the water</button></p>
 </section>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -283,7 +285,9 @@ const Ocean = {
         const r = H / (.78 * d);
         if (!w.brk[i]) {
           const l = i ? w.tb[i - 1] : 0, q = i < COLS - 1 ? w.tb[i + 1] : 0, near = Math.max(w.brk[i - 1] ? l : 0, w.brk[i + 1] ? q : 0);
-          if ((r > .97 && near > DX / w.fast * (w.kind === 'hollow' ? .68 : 1)) || r > w.trip * w.nz[i]) { w.brk[i] = 1; w.tb[i] = Math.max(w.tb[i], .02); }
+          // Someone is riding it gently: it peels along behind them at their pace. If nothing is breaking yet it starts there; it never shuts down in front.
+          const g = w.host ? (x - w.host.x) * w.hdir : 0, ease = !w.host ? 1 : g > -5 && g < 80 ? 1.6 : g < -7 && g > -17 ? .56 : 1, peel = !w.host ? w.fast : g > -5 ? 3.6 : g > -9 ? 6 : 11;
+          if ((r > (w.host ? .8 : .97) && near > DX / peel * (w.kind === 'hollow' ? .68 : 1)) || r > w.trip * w.nz[i] * ease) { w.brk[i] = 1; w.tb[i] = Math.max(w.tb[i], .02); }
           else w.tb[i] = Math.max(0, w.tb[i] - dt * (1 + w.tb[i] * 1.2));
         } else {
           w.tb[i] = Math.min(14, w.tb[i] + dt * (w.tb[i] < 1 ? (w.kind === 'hollow' ? .68 : w.kind === 'crumbly' ? 1.4 : 1) : 1)); H += (Math.max(.02, .43 * d) - H) * dt * (w.tb[i] < 1 ? .12 : w.kind === 'crumbly' ? .24 : .34);
@@ -709,6 +713,72 @@ function makeCoast(scene, noise) {
 
 </script>
 <script>
+// RELAXED SURFING. The other way to ride: you choose the line, the wave does the work. The classic controller in surfer.js is untouched and either can be picked in the sheet.
+// Everything about how it feels is in this one table.
+const EASE = {
+  pace: .8,            // how fast the world runs while riding
+  pocket: 7,           // metres ahead of the whitewater the wave tries to keep you
+  gather: .42,         // how firmly it does that
+  trim: 2,             // where on the face you settle, hands off (0 lip, 4.6 flats)
+  top: 1.05, low: 3.35,// where a held turn comes off the lip, and off the bottom
+  climb: 1.12, drop: .9, back: 2.45, // headings: up the face, down the line, and all the way round to the foam
+  turn: 1.75, hold: 1.5, build: .75, // rad/s of a fresh turn, how much tighter a held one gets, seconds it takes to get there
+  answer: 13,          // how quickly the rail follows the thumb
+  rise: .44,           // how much of the speed goes up and down the face
+  fall: 5.2, drag: .5, // speed gained dropping, and how quickly extra speed eases away
+  lift: 1.15,          // how quickly the wave brings you back up to its own speed
+  slide: 1.5           // how hard a slide brakes
+};
+function relaxedRide(a, dt, inp, I, ix, i, c, k, cw, u, up) {
+  const r = a.r, b = a.board, w = r.w, E = EASE, vec = () => new THREE.Vector3();
+  if (r.D === undefined) { r.D = clamp(r.d / k, .3, 4); r.go_ = 0; r.held = 0; r.s = 0; r.path = clamp(Math.atan2(Math.max(.6, r.V.z), Math.abs(r.V.x) + 2.5), .1, 1.1); r.sp = clamp(r.V.length() + 2.5, 4.5, 8); r.cv = clamp(w.fast, 4, 8); r.slip = 0; r.uo = u; r.faint = 0; }
+  w.host = a; w.hdir = r.dir;
+  // The thumb, as "down the line" (+) or "back towards the whitewater" (-).
+  const s = I > .08 && up > .1 && !r.out ? Math.sign(ix) * Math.pow(Math.abs(ix), 1.1) * r.dir : 0, same = Math.sign(s) === Math.sign(r.s) && s; r.held = same ? r.held + dt : 0; if (!s || !same) r.go_ = 0; r.s = s; r.free = s ? 0 : (r.free || 0) + dt;
+  if (inp.act && r.t > 2) r.out = r.out || .001; const D = r.D, high = smooth(2.5, .7, D);
+  // How fast the breaking part is chasing you, so the wave can keep you company.
+  const vx0 = r.sp * Math.cos(r.path), du = clamp((u - r.uo) / Math.max(dt, .001), -30, 30); r.uo = u; if (Math.abs(du) < 25 && u < 40 && u > -20) r.cv = clamp(r.cv + (clamp(vx0 - du, 2.5, 10) - r.cv) * Math.min(1, dt * .7), 5.4, 7.6);
+  // Where that line leads from here. Held towards the whitewater it is one long flowing thing: up, off the top, back down, and up again.
+  const settle = clamp((E.trim - D) * .42 + .05 * Math.sin(r.ph), -.6, .55); let W = settle;
+  if (r.out) W = -1.2;
+  else if (s > 0) W = mix(settle, E.drop * smooth(4, 2.5, D) - .12 * smooth(3.8, 4.6, D), Math.min(1, s));
+  else if (s < 0) {
+    if (r.go_ === 0) r.go_ = D < 1.5 ? (r.u > 10 ? 3 : 2) : 1;
+    if (r.go_ === 1 && D < E.top) { r.go_ = r.u > 10 ? 3 : 2; r.lipHit = smooth(.35, .8, c.st) * clamp(r.sp / 8, .4, 1); }
+    if (r.go_ === 2 && D > E.low) r.go_ = 1;
+    if (r.go_ === 3 && (r.u < 3.5 || D > E.low + .5)) r.go_ = 1;
+    W = mix(settle, r.go_ === 1 ? -E.climb : r.go_ === 3 ? E.back * (D < 3 ? 1 : .9) : 1.05, Math.min(1, -s * 1.1));
+  }
+  // The wave looks after the edges: near the bottom it bends you round, near the lip it tips you back in.
+  const next = D + Math.sin(r.path) * r.sp * E.rise / k * .28; if (!r.out) { const lo = smooth(3.5, 4.5, next), hi = smooth(.85, .25, next); if (Math.cos(r.path) > -.2 || lo > .6) W = mix(W, -.55, lo * (W > -.55 ? 1 : 0)); W = mix(W, .7, hi * (W < .7 ? 1 : 0)); }
+  if (r.foam > .35 && r.path > 1.2) W = Math.min(W, -.3);
+  const tight = E.turn * (1 + E.hold * smooth(0, E.build, r.held)) * Math.pow(2.9 / b.radius, .6) * clamp(r.sp / 7, .75, 1.25) * mix(.75, 1, Math.min(1, Math.abs(s) * 1.3)) * (r.go_ >= 2 ? 1.25 : 1), ask = clamp((W - r.path) * 3.4, -tight, tight) * (.35 + .65 * up);
+  r.turn_ = (r.turn_ || 0) + (ask - (r.turn_ || 0)) * (1 - Math.exp(-dt * (E.answer * .55 + b.bite * .75))); r.path += r.turn_ * dt;
+  // Fins. Past a full turn the back foot pushes the tail out; a loose board also lets go a little by itself in a hard one. Sideways is slower, always.
+  r.push = (r.push || 0) + ((s ? clamp(inp.push || 0, 0, 1) : 0) - (r.push || 0)) * (1 - Math.exp(-dt * 10)); const hard = b.loose * smooth(2.3, 3.6, Math.abs(r.turn_)) * smooth(.35, .8, r.held) * smooth(5, 7.5, r.sp), sg0 = Math.sign(r.turn_) || Math.sign(s) || 1, slipT = sg0 * Math.min(1.05, r.push * (.16 + .9 * b.loose) * smooth(2.5, 4.5, r.sp) + .3 * hard);
+  r.slip += (slipT - r.slip) * (1 - Math.exp(-dt * (Math.abs(slipT) > Math.abs(r.slip) ? 8 : 4.5))); const out = Math.abs(r.slip); r.rel = smooth(.14, .5, out);
+  // Speed. The wave has one of its own and it is always glad to share it: dropping adds to that, climbing spends a little, a good line keeps it.
+  const away = clamp((E.pocket - r.u) * E.gather, -2.6, 4) * (Math.cos(r.path) > 0 ? 1 : 0), cruise = clamp((r.cv + away) / Math.max(.72, Math.cos(clamp(r.path, -.75, .75))), 5.6, 9.5) * (.82 + .18 * b.speed / 8.8);
+  const legs0 = Math.max(0, ((r.compO ?? .5) - (r.comp ?? .5)) / Math.max(dt, .001)) * .48; r.compO = r.comp;
+  r.sp += (E.fall * Math.sin(r.path) * clamp(c.H / 2, .4, 1.15) * (Math.sin(r.path) < 0 ? .62 : 1) - (r.sp - cruise) * (r.sp > cruise ? E.drag * (1.45 - .6 * b.carry) * (s ? .6 : 1) : E.lift) + 1.6 * b.spring * Math.min(1, legs0) - (E.slide * r.rel * smooth(0, .6, out) + .55 * r.push) * r.sp * smooth(2.6, 4.5, r.sp) + 3.5 * r.foam * smooth(9, 6.5, r.sp) * (Math.cos(r.path) > 0 ? 1 : 0)) * dt; r.sp = clamp(r.sp, 3.2, 11.2 * Math.pow(b.speed / 8.8, .5));
+  const steps = Math.max(1, Math.ceil(dt / .017)), h = dt / steps, d0 = r.d; for (let q = 0; q < steps; q++) { a.x = clamp(a.x + r.dir * Math.cos(r.path) * r.sp * h, -222, 40); r.D += Math.sin(r.path) * r.sp * E.rise / k * h; }
+  if (!r.out) { if (r.D < .3) r.D += (.3 - r.D) * Math.min(1, dt * 10); if (r.D > 4.9) r.D += (4.9 - r.D) * Math.min(1, dt * 6); } r.kk = (r.kk || k) + (k - (r.kk || k)) * Math.min(1, dt * 5); r.d = r.D * r.kk; r.dd = clamp((r.d - d0) / Math.max(dt, .001), -9, 9);
+  // The surface under the board, and which way everything points on it.
+  const q = {}, S0 = vec(), Sx = vec(), Sd = vec(), e1 = vec(), e2 = vec(), n = vec(), fwd = vec(), side = vec(), zc = Ocean.col(i, a.x, q).z, zx = Ocean.col(i, a.x + .3, q).z;
+  Ocean.surf(a.x, zc + r.d, S0); Ocean.surf(a.x + .3, zx + r.d, Sx).sub(S0).divideScalar(.3); Ocean.surf(a.x, zc + r.d + .3, Sd).sub(S0).divideScalar(.3); n.crossVectors(Sd, Sx).normalize(); if (n.y < .16) { n.y = .16; n.normalize(); }
+  e2.copy(Sd).addScaledVector(n, -Sd.dot(n)).normalize(); e1.crossVectors(e2, n).multiplyScalar(r.dir); if (e1.x * r.dir < 0) e1.negate(); const slope = clamp(-e2.y, -1, 1);
+  const P1 = Math.cos(r.path) * r.sp, P2 = Math.sin(r.path) * r.sp, nose = Math.atan2(P2 + cw * .34 * (1 - .4 * high), P1); r.phi = nose + r.slip; r.V.set(r.dir * P1, r.dd * .3, r.dd);
+  fwd.copy(e1).multiplyScalar(Math.cos(r.phi)).addScaledVector(e2, Math.sin(r.phi)); side.copy(e1).multiplyScalar(-Math.sin(r.phi)).addScaledVector(e2, Math.cos(r.phi));
+  // What the body needs to know: the chest goes first, the hips after it, the board last.
+  const want = clamp((W - r.path) * 1.15, -1, 1) * up; r.chest = (r.chest || 0) + (want - (r.chest || 0)) * (1 - Math.exp(-dt * 16)); r.hip = (r.hip || 0) + (r.chest - (r.hip || 0)) * (1 - Math.exp(-dt * 13)); r.rail = clamp(r.turn_ / 3, -1, 1);
+  const lat = clamp(Math.abs(r.turn_) * r.sp / 17, 0, 1.3), bend = clamp(.2 + .42 * smooth(1.2, 4.2, r.D) + .09 * clamp(r.dd, -4, 4) + .3 * clamp(lat, 0, 1) - .12 * high * smooth(.5, -2, r.dd) - (b.len > 2.6 ? .1 : 0), .05, .9), was = r.comp ?? .7; r.comp = was + (bend - was) * (1 - Math.exp(-dt * (bend > was ? 6 : 7) * Math.pow(.75 / b.pump, .5)));
+  r.ext = (r.ext || 0) + (Math.max(0, (was - r.comp) / Math.max(dt, .001)) * .48 - (r.ext || 0)) * (1 - Math.exp(-dt * 12)); r.lipHit = Math.max(0, (r.lipHit || 0) - dt * 2.2); r.foam = smooth(2.5, -2.5, u) * smooth(8, 5, r.D) * clamp(c.H / 1.4, 0, 1); r.psi = r.path;
+  r.faint = c.H < .8 ? r.faint + dt : 0;
+  return { fwd, side, n, slope, Vr: r.sp, om: r.turn_ * 1.1, slip: r.slip, lat, high, U: s };
+}
+
+</script>
+<script>
 // Boards, bodies, and the way they move together.
 // Board space: +X nose, +Y up, +Z the rider's right-hand rail (the wave side on a right-hander).
 
@@ -861,6 +931,8 @@ class Agent extends Surfer {
         const g = this.ground(this.x, this.z); pos = V3(this.x, g, this.z); quat = new THREE.Quaternion().setFromRotationMatrix(basis(V3(Math.cos(this.yaw), 0, Math.sin(this.yaw)), UP));
         if (I > .15 && Math.sin(this.yaw) < .5 && (D > .66 || (D > .4 && this.speed > 2.7))) { this.hop = clamp(this.speed / 5, .15, 1); this.go('prone'); this.stroke = .5; this.splash(10 + this.speed * 5 | 0, .5 + this.speed * .12); }       // board down, chest down, and the run becomes the glide
       } else [pos, quat] = this.floating(dt, inp, I, dy, D, off, t);
+    // stepping off onto the sand, or lying back down, is a movement and not a jump
+    if (this.mode !== 'under') { if (this.easy && this.was_ === 'ride' && this.mode !== 'ride') this.off_ = clamp(this.lastY - pos.y, -1.6, 1.6); if (this.mode === 'ride') this.off_ = 0; if (this.off_) { pos.y += this.off_ *= Math.exp(-dt * 7); if (Math.abs(this.off_) < .01) this.off_ = 0; } this.lastY = pos.y; } this.was_ = this.mode;
     }
     if (this.changed) { this.slip.copy(this.changed).sub(pos); if (this.slip.length() > 4) this.slip.set(0, 0, 0); this.changed = null; }
     this.settle(dt, pos, quat, this.mode === 'ride' ? this.quick || 13 : this.mode === 'walk' ? 14 : 7);
@@ -933,8 +1005,11 @@ class Agent extends Surfer {
       if (carried > .6 && Math.random() < dt * 40) { const R = Math.random, p = this.pos; this.spray.emit(p.x + fx * .3 + (R() - .5) * .5, p.y + .05, p.z + fz * .3, (R() < .5 ? -1 : 1) * (1 + R()), .5 + R(), this.vz * .4, .35, .03 + R() * .04, .6); }
     }
     this.grip = clamp(this.grip + dt * (carried > .25 ? carried * 2.8 : -2.4), 0, 1);
-    if (n && this.mode === 'prone' && inp.act && this.wave && n.d > -.4 && n.d < 7.5 && (this.slope > .1 || n.tb > .7) && this.diveT <= 0) { this.takeoff(n, inp); }
-    else if (n && this.grip > .3 && n.tb > .12 && n.tb < 1.1 && n.H > 1.35 && n.d < 1.1 * n.wF && n.d > -.2) this.tumble(1.1);     // still lying down when the lip came over
+    // relaxed, the wave will stand you up itself if you just let it
+    if (this.mercy > -9) this.mercy -= dt;
+    this.sure = this.easy && !this.auto && this.grip > .95 && this.slope > .16 && n && n.tb < .3 && !(this.mercy > -3) ? (this.sure || 0) + dt : 0;
+    if (n && this.mode === 'prone' && (inp.act || this.sure > .55) && this.wave && n.d > -.4 && n.d < 7.5 && (this.slope > .1 || n.tb > .7) && this.diveT <= 0) { this.takeoff(n, inp); }
+    else if (n && this.grip > .3 && n.tb > .12 && n.tb < 1.1 && n.H > 1.35 && n.d < 1.1 * n.wF && n.d > -.2 && !(this.mercy > 0)) this.tumble(1.1);     // still lying down when the lip came over
     if (this.mode === 'ride') return this.surfing(dt, inp, I, 0, 0, t);
     this.x += (this.vx + cur.x * (1 - this.dive * .5)) * dt; this.z += (this.vz + cur.z) * dt;
     const o = Seabed.off(this.x, this.z); if (o < 5 && this.z < 62) { this.x -= (5 - o) * dt * 1.5; this.vx = Math.min(this.vx, 0); } this.x = clamp(this.x, -218, 120); if (this.x > 34 && this.z > -62) this.x = 34; if (this.z < -150) this.z = -150;
@@ -950,7 +1025,7 @@ class Agent extends Surfer {
   takeoff(n, inp) {
     const w = n.w, L = Ocean.curl(w, this.x, -1), Rr = Ocean.curl(w, this.x, 1), dir = Math.abs(inp.x) > .35 ? Math.sign(inp.x) : L === Rr ? (Ocean.at(w, this.x - 14).st < Ocean.at(w, this.x + 14).st || this.x > -112 ? -1 : 1) : L < Rr ? -1 : 1;
     const hx = Math.cos(this.yaw) * dir, hz = Math.sin(this.yaw), r = this.r = { w, dir, d: n.d, V: V3(this.vx, 0, this.vz - Ocean.speed(this.x, n.z, n.w)), phi: clamp(Math.atan2(hz, hx), .2, 1.9), psi: 1, rail: 0, slow: 0, rel: 0, app: 0, v: Math.hypot(this.vx, this.vz), om: 0, t: 0, u: clamp(Ocean.curl(w, this.x, dir), -10, 45), ph: 0, back: false, carve: false, caught: 0, out: 0, pow: 0, wob: 0, foam: 0, lat: 0 };
-    r.quick = mix(1.25, 2.1, smooth(.3, .75, this.slope || 0)); this.rise = 0; this.rides = (this.rides || 0) + 1; this.grip = 0; this.dive = this.diveT = 0; this.trail = []; this.squat = .84; this.go('ride'); this.pose = 'ride'; w.ridden = this;
+    r.easy = !this.auto && !!this.easy; r.quick = mix(1.25, 2.1, smooth(.3, .75, this.slope || 0)); this.rise = 0; this.rides = (this.rides || 0) + 1; this.grip = 0; this.dive = this.diveT = 0; this.trail = []; this.squat = .84; this.go('ride'); this.pose = 'ride'; w.ridden = this;
   }
   // The board is a body on a moving slope. Everything below is worked out in the frame of the wave, where the water streams up the face
   // and the shape stands still. Four things act on it: gravity along the slope, the rail and fins gripping the water sideways, drag, and foam.
@@ -975,7 +1050,8 @@ class Agent extends Surfer {
     const soon = d + Math.min(0, r.dd || 0) * .4 / k; if (!r.out && soon < .8 && Math.sin(look) < .1 && Math.cos(r.phi) > -.3) { r.lip = (r.lip || 0) + dt; if (steer && climbs && Math.abs(U) > .8 && r.lip > 1.7 && r.t > 4) r.out = .001; const care = steer ? mix(.75, .3, smooth(.5, .85, c.st)) * smooth(1.9, 1.2, r.lip) : 1; if (steer) { if (climbs || Math.abs(U) < .3) T.push([.45, care]); } else { look = Math.max(look, mix(look, .4 + (.8 - soon) * .5, care)); ask = Math.max(ask, .8 * care); } } else r.lip = 0;
     if (steer && r.foam > .3 && Math.cos(r.phi) < -.2) T.push([.15, smooth(.3, .7, r.foam)]);                       // run back into the foam and it turns you round
     r.forced = 0; for (const q of T) r.forced = Math.max(r.forced, q[1]);
-    const steps = Math.max(1, Math.ceil(dt / .012)), h = dt / steps, S0 = V3(0, 0, 0), Sx = V3(0, 0, 0), Sd = V3(0, 0, 0), q = {}, e1 = V3(0, 0, 0), e2 = V3(0, 0, 0), n = V3(0, 0, 0), fwd = V3(0, 0, 0), side = V3(0, 0, 0), a = V3(0, 0, 0); let slope = 0, Vr = r.v, om = r.om, slip = 0, lat = 0, high = 0, legs = 0;
+    const easy = !!r.easy; if (easy && r.out && !r.left) r.out = 0;
+    const steps = easy ? 0 : Math.max(1, Math.ceil(dt / .012)), h = dt / Math.max(1, steps), S0 = V3(0, 0, 0), Sx = V3(0, 0, 0), Sd = V3(0, 0, 0), q = {}, e1 = V3(0, 0, 0), e2 = V3(0, 0, 0), n = V3(0, 0, 0), fwd = V3(0, 0, 0), side = V3(0, 0, 0), a = V3(0, 0, 0); let slope = 0, Vr = r.v, om = r.om, slip = 0, lat = 0, high = 0, legs = 0;
     for (let s = 0; s < steps; s++) {
       const zc = Ocean.col(i, this.x, q).z, zx = Ocean.col(i, this.x + .3, q).z; Ocean.surf(this.x, zc + r.d, S0); Ocean.surf(this.x + .3, zx + r.d, Sx).sub(S0).divideScalar(.3); Ocean.surf(this.x, zc + r.d + .3, Sd).sub(S0).divideScalar(.3);
       n.crossVectors(Sd, Sx).normalize(); if (n.y < .16) { n.y = .16; n.normalize(); } const was = r.V.length(); r.V.addScaledVector(n, -r.V.dot(n)); const is = r.V.length(); if (is > .2) r.V.multiplyScalar(Math.min(1.15, was / is));    // the face bends the path without stealing speed
@@ -1015,6 +1091,7 @@ class Agent extends Surfer {
       r.V.addScaledVector(side, -dl).addScaledVector(a, h); const l = r.V.length(); if (l > 17) r.V.multiplyScalar(17 / l);
       const A = Sx.dot(Sx), B = Sx.dot(Sd), D = Sd.dot(Sd), P = r.V.dot(Sx), Q = r.V.dot(Sd), det = Math.max(.02, A * D - B * B); this.x = clamp(this.x + (P * D - Q * B) / det * h, -222, 40); r.dd = clamp((Q * A - P * B) / det, -9, 11); r.d += r.dd * h;
     }
+    if (easy) { const e = relaxedRide(this, dt, inp, I, ix, i, c, k, cw, u, up); if (r.out) r.left = 1; fwd.copy(e.fwd); side.copy(e.side); n.copy(e.n); ({ slope, Vr, om, slip, lat, high, U } = e); }
     this.quick = mix(13, 6.5, high); r.v = this.pace = Vr; r.om = om; r.lat = lat; this.slide = 0; const now = Ocean.col(i, this.x, {}); this.z = now.z + r.d; this.frame = Ocean.frame(this.x, this.z, this.frame);
     const f = this.frame, N = upright((r.nS = (r.nS || n.clone()).lerp(n, 1 - Math.exp(-dt * 16))).clone(), .2 + .25 * high, .36), m = basis(fwd, N), right = V3(0, 0, 0).setFromMatrixColumn(m, 2), turnSide = Math.sign(side.dot(right)) || 1;
     // The body answers the board. Lean balances the pull of the turn; the head and shoulders go where the eyes are.
@@ -1032,16 +1109,16 @@ class Agent extends Surfer {
     for (let j = 0; j < cnt; j++) { const q = .35 + R() * .85, w = .5 + .5 * pw; this.spray.emit(tail.x + fwd.x * R() * .5, tail.y + .04 + fwd.y * R() * .5, tail.z + fwd.z * R() * .5, out.x * q + (R() - .5) * w, out.y * q + (R() - .4) * w, out.z * q + (R() - .5) * w, .5 + R() * .8, .018 + R() * R() * .075, .5 + R() * .45, 8.6); }
     if (pw > .4 && R() < dt * 16) this.spray.emit(tail.x + out.x * .15, tail.y + .5, tail.z + out.z * .15, out.x * .3, out.y * .35, out.z * .3, 1.6, .5, .1 * pw, 2.4);              // the fine mist that hangs after a big one
     if (r.lipHit > .35 && !r.hit) { r.hit = 1; for (let j = 0; j < 90 * r.lipHit; j++) this.spray.emit(pos.x + (R() - .5) * 1.6, pos.y + R() * .3, pos.z + (R() - .5) * .8, r.V.x * .3 + (R() - .5) * 3.4, 1.6 + R() * 4.2 * r.lipHit, (R() - .7) * 3.5, .6 + R() * .8, .02 + R() * R() * .09, .7, 8); } else if (r.lipHit < .1) r.hit = 0;     // board meets lip
-    this.trail.unshift([this.x - fwd.x * .3, this.z, 0, Math.min(.55, .1 + pw * .24 + Math.abs(slip) * .25 * r.rel)]); for (const p of this.trail) p[2] += dt; while (this.trail.length > 90 || (this.trail.length && this.trail[this.trail.length - 1][2] > 2.6)) this.trail.pop();
+    this.trail.unshift([this.x - fwd.x * .3, this.z, 0, Math.min(.55, .1 + pw * .24 + Math.abs(slip) * .25 * r.rel) * (easy ? smooth(.5, 1.8, r.t) : 1)]); for (const p of this.trail) p[2] += dt; while (this.trail.length > 90 || (this.trail.length && this.trail[this.trail.length - 1][2] > 2.6)) this.trail.pop();
     // Getting to your feet is the fragile part: late, under the lip, or on something close to vertical, and the board drops away. Going across it helps.
-    const across = smooth(1.45, .8, r.phi); if (r.t < 1.15) { const crit = smooth(.66, .9, slope) * smooth(2.6, .7, d) + (c.tb > .04 && c.tb < 1.2 && d < 1.9 && c.H > 1.2 ? .75 : 0); r.wob += dt * (crit * 2.3 - .55 - .35 * across - .2 * (b.wide > .28 ? 1 : 0)); r.wob = Math.max(0, r.wob); if (r.wob > .22) { this.finish(); this.tumble(1.3); return this.floating(dt, inp, 0, 0, 3, 30, t); } }
+    const across = smooth(1.45, .8, r.phi); if (r.t < 1.15) { const crit = smooth(.66, .9, slope) * smooth(2.6, .7, d) + (c.tb > .04 && c.tb < 1.2 && d < 1.9 && c.H > 1.2 ? .75 : 0); r.wob += dt * (crit * (easy ? .5 : 2.3) - .55 - .35 * across - .2 * (b.wide > .28 ? 1 : 0)); r.wob = Math.max(0, r.wob); if (r.wob > .22) { this.finish(); this.tumble(1.3); return this.floating(dt, inp, 0, 0, 3, 30, t); } }
     const open_ = r.u < 0 && r.u > -24;                    // whitewater with a face still standing beyond it can be ridden through
-    r.caught = r.u < -2.4 && now.tb > .6 && d < 5.5 ? r.caught + dt * (open_ ? .4 : 1) : Math.max(0, r.caught - dt * 1.5);
+    r.caught = r.u < -2.4 && now.tb > .6 && d < 5.5 ? r.caught + dt * (open_ ? (easy ? .22 : .4) : easy ? .7 : 1) : Math.max(0, r.caught - dt * 1.5);
     r.dead = r.v < 2.6 && d > 3.6 && now.H < 2 && !r.out ? (r.dead || 0) + dt : 0;                                  // the wave has gone on without you: sink back down to the board
-    if (r.out) r.out += dt; r.still = r.t > 2 && r.V.length() < 1.8 ? (r.still || 0) + dt : 0; if (r.dead > .9 || r.still > 1.8) this.finish(); else if (r.d < (r.out ? -1.1 : -1.9) * k || (r.d < -.5 && c.st < .45)) this.finish(); else if (r.caught > 1.7) { if (now.H < 2.1) this.finish(true); else { this.finish(); this.tumble(1.2); } } else if (r.d > 13) this.finish(); else if (Seabed.depth(this.x, this.z) < .5) { this.finish(); this.go('walk'); }
+    if (r.out) r.out += dt; r.still = r.t > 2 && r.V.length() < 1.8 ? (r.still || 0) + dt : 0; if (r.dead > .9 || r.still > 1.8 || (easy && r.faint > .9)) this.finish(); else if (r.d < (r.out ? -1.1 : -1.9) * k || (r.d < -.5 && c.st < .45)) this.finish(); else if (r.caught > 1.7) { if (now.H < 2.1 || easy) this.finish(true); else { this.finish(); this.tumble(1.2); } } else if (r.d > 13) this.finish(); else if (Seabed.depth(this.x, this.z) < .5) { this.finish(); this.go('walk'); }
     return [pos, Q];
   }
-  finish(white) { const r = this.r; if (r.w.ridden === this) r.w.ridden = null; this.met.set(r.w.id, 1); this.slide = 0; this.effort = 0; this.rise = 1; this.wave = null; const cw = Ocean.speed(this.x, this.z, r.w), over = r.d < 0; this.vx = r.V.x * .7; this.vz = white ? cw * .9 : over ? Math.min(.6, r.V.z + cw) : clamp(r.V.z + cw, -2, 4); this.pace = Math.hypot(this.vx, this.vz); this.yaw = Math.atan2(white ? 1 : Math.sin(r.phi) * .6, r.dir * Math.max(.2, Math.cos(r.phi))); this.lastRide = r.t; this.go('prone'); }
+  finish(white) { const r = this.r; if (r.easy) this.mercy = 3; if (r.w.host === this) r.w.host = null; if (r.w.ridden === this) r.w.ridden = null; this.met.set(r.w.id, 1); this.slide = 0; this.effort = 0; this.rise = 1; this.wave = null; const cw = Ocean.speed(this.x, this.z, r.w), over = r.d < 0; this.vx = r.V.x * .7; this.vz = white ? cw * .9 : over ? Math.min(.6, r.V.z + cw) : clamp(r.V.z + cw, -2, 4); this.pace = Math.hypot(this.vx, this.vz); this.yaw = Math.atan2(white ? 1 : Math.sin(r.phi) * .6, r.dir * Math.max(.2, Math.cos(r.phi))); this.lastRide = r.t; this.go('prone'); }
 }
 
 // How the others spend their time: sit, watch, wait their turn, go, and paddle back round.
@@ -1267,7 +1344,8 @@ let sayT = 0, sayK = ''; function say(text, secs = 5) { $('say').textContent = t
 const TEACH = {
   walk: [touch ? 'Drag on the sand to walk, further to run. Drag across the sky to look around.' : 'Move with the arrow keys or WASD. Drag to look around.', () => G.tOn > 2.5],
   dig2: [touch ? 'One thumb steers. Hold the other on the water to paddle harder.' : 'Hold shift to paddle harder.', () => me.mode === 'prone' && me.age > 9 && me.grip < .1],
-  ride2: [touch ? 'Slide your thumb left or right to turn. Let go and the board will trim.' : 'Left and right turn the board. Let go and it will trim.', () => me.mode === 'ride' && me.r.t > .8],
+  ride3: [touch ? 'Slide your thumb towards the whitewater to turn up the wave, away from it to run ahead. Let go to glide.' : 'Steer towards the whitewater to turn up the wave, away from it to run ahead. Let go to glide.', () => me.mode === 'ride' && me.r.easy && me.r.t > 1.2],
+  ride2: [touch ? 'Slide your thumb left or right to turn. Let go and the board will trim.' : 'Left and right turn the board. Let go and it will trim.', () => me.mode === 'ride' && !me.r.easy && me.r.t > .8],
   slide2: [touch ? 'Slide your thumb well past a full turn and the tail slides. It slows you down.' : 'Hold shift in a hard turn and the tail slides. It slows you down.', () => me.mode === 'ride' && me.r.t > 5 && me.rides > 1]
 };
 function ahead(a, b, f) { return Ocean.waves.some((w, j) => { const c = Ocean.col(j, me.x, {}), d = me.z - c.z; return d > a && d < b && f(c); }); }
@@ -1281,6 +1359,8 @@ function gear() {
 }
 $('gear').onclick = e => { const b = e.target.closest('[data-b]'), s = e.target.closest('[data-s]'); if (b) take(b.dataset.b); if (s) { G.sky = s.dataset.s; store.set('sky', G.sky); } if (b || s) { gear(); document.querySelector(b ? `[data-b=${G.board}]` : `[data-s=${G.sky}]`).focus(); } };
 const open = (id, on) => { const was = $(id).classList.contains('open'); $(id).classList.toggle('open', on); if (on) $(id).querySelector('button').focus({ preventScroll: true }); else if (was) $('quiver').focus(); };
+const feel = () => { for (const b of document.querySelectorAll('[data-feel]')) b.setAttribute('aria-pressed', !!+b.dataset.feel === me.easy); }; me.easy = !!store.get('easy', true); feel();
+$('feel').onclick = e => { const b = e.target.closest('[data-feel]'); if (b) { me.easy = !!+b.dataset.feel; store.set('easy', me.easy); feel(); } };        // takes effect on the next wave
 $('quiver').onclick = () => { gear(); open('gear', true); }; $('ride').onclick = () => open('gear', false);
 $('beach').onclick = () => { $('dip').classList.add('on'); setTimeout(() => { put(me, BREAK.start.x, BREAK.start.z, 'walk'); me.r = null; me.trail = []; rig.set = true; yawL = pitL = 0; open('gear', false); $('dip').classList.remove('on'); }, 520); };
 $('read').onclick = () => { G.read = !G.read; $('read').setAttribute('aria-pressed', G.read); };
@@ -1288,6 +1368,8 @@ $('sound').onclick = () => { Sound.start(); Sound.mute(Sound.on); $('sound').set
 document.addEventListener('visibilitychange', () => { if (Sound.ctx) document.hidden ? Sound.ctx.suspend() : Sound.ctx.resume(); });
 
 // ---- camera: one long take. It never cuts away while you have the controls, it only drifts nearer, lower or wider.
+// The side-on view for relaxed riding: seconds for the sweep out and back, metres of wave across the screen (upright phone, sideways phone, big screen), distance, how far in front and above, how much it leans in and swings.
+const CAM = { sweep: 1.9, back: 2.4, wide: [17, 27, 37], dist: 42, ahead: .2, up: .2, lead: .12, follow: 2.6, swing: .36, close: .85 }, dive_ = () => me.dive > .1;
 const rig = { yaw: .3, h: 20, dist: 70, up: 1, side: 0, ahead: 0, fov: 38, anchor: V3(-60, 0, 90), set: true }, want = {}, eye = V3(0, 9, 0), aim = V3(0, 0, 0);
 function camera(dt) {
   const tall = innerWidth < innerHeight, low = !tall && innerHeight < 500, m = me.mode, P = me.pos, T = G.t; let rate = .75, follow = 4.5; const A = V3(P.x, m === 'walk' ? P.y : mix(P.y, .3, .7), P.z);
@@ -1303,7 +1385,7 @@ function camera(dt) {
   rig.floor = rig.set ? 0 : (rig.floor || 0) + (Math.max(0, floor - eye.y) - (rig.floor || 0)) * (1 - Math.exp(-dt * 6)); cam.position.copy(eye); cam.position.y = Math.max(eye.y + rig.floor, floor - .35) + (calm || m === 'walk' ? 0 : Math.sin(T * .8) * .04);
   aim.set(O.x + c * rig.side + s * 5, O.y + rig.up, O.z + s * rig.side - c * 5);
   // On a wave, someone is filming from the beach. They stand still, a little above the water, and pan with a long lens: a touch late, a touch ahead of where you are going, never quite centred.
-  rig.film = rig.set ? 0 : clamp((rig.film || 0) + dt * (m === 'ride' ? .34 : -.3), 0, 1); rig.fov2 = rig.fov;
+  const easy = me.easy || (me.r && me.r.easy && m === 'ride'); if (m === 'ride') rig.kind = !!me.r.easy; rig.film = rig.set ? 0 : clamp((rig.film || 0) + dt * (m === 'ride' && !rig.kind ? .34 : -.3), 0, 1); rig.fov2 = rig.fov;
   if (rig.film > 0) {
     if (m === 'ride' && rig.shot !== me.r) { rig.shot = me.r; const X = me.x + me.r.dir * 36, Z = Math.min(me.z + 118, Seabed.shoreZ(X) + 19); if (!rig.tripod || rig.film < .1) rig.tripod = V3(X, 0, Z); else rig.next = V3(X, 0, Z); if (rig.film < .1) rig.pan = null; }
     if (rig.next) { rig.tripod.lerp(rig.next, 1 - Math.exp(-dt * .5)); if (rig.tripod.distanceTo(rig.next) < .5) rig.next = null; }
@@ -1315,6 +1397,23 @@ function camera(dt) {
     const f = smooth(0, 1, rig.film), d0 = cam.position.distanceTo(aim), s0 = 2 * d0 * Math.tan(rig.fov * Math.PI / 360); cam.position.lerp(Q, f); aim.lerp(rig.pan, smooth(0, .8, rig.film)); if (!calm) { aim.x += Math.sin(T * .9) * .12 * f; aim.y += Math.sin(T * 1.3) * .06 * f; }
     const over = Ocean.surf(cam.position.x, cam.position.z).y + 1.5; if (cam.position.y < over) cam.position.y = over; const s1 = rig.W / cam.aspect, size = Math.exp(mix(Math.log(s0), Math.log(s1), f)); rig.fov2 = clamp(2 * Math.atan(size / 2 / cam.position.distanceTo(aim)) * 180 / Math.PI, 7, 60);
   } else { rig.tripod = rig.pan = rig.next = null; rig.W = 0; rig.shot = null; }
+  // Relaxed riding is watched from the side. As the wave takes you the camera leans in low, swings round in front while you get to your feet, and draws back until the whole wave is there. Then it just keeps you company.
+  { const real = dt / (G.pace || 1), up_ = easy && m === 'prone' && me.wave && me.grip > .3 && !dive_(); rig.near = rig.set ? 0 : clamp((rig.near || 0) + real * (up_ ? 1.1 : m === 'ride' && rig.kind ? 0 : -.7), 0, 1); rig.side_ = rig.set ? 0 : clamp((rig.side_ || 0) + real * (m === 'ride' && rig.kind ? 1 / CAM.sweep : -1 / CAM.back), 0, 1);
+    const near = smooth(0, 1, rig.near), f = smooth(0, 1, rig.side_), way = m === 'ride' ? me.r.dir : rig.way || -1, dir = rig.way = !rig.way || (near === 0 && f === 0) ? way : rig.way + (way - rig.way) * (1 - Math.exp(-dt * 2.2)), W = tall ? CAM.wide[0] : low ? CAM.wide[1] : CAM.wide[2];
+    if (near > 0 || f > 0) {
+      const rr = m === 'ride' ? me.r : null, j = rr ? Ocean.waves.indexOf(rr.w) : -1, zc = j >= 0 ? Ocean.col(j, me.x, {}).z + 2.2 : me.z, T0 = V3(me.x + dir * W * CAM.lead - dir * (rr ? clamp(rr.u, 0, 16) : 0) * (tall ? .12 : .22), 1.35 + (tall ? .5 : 0), zc);
+      if (!rig.pan2 || f === 0) { rig.pan2 = V3(me.x, 1.1, me.z); rig.pv = V3(me.vx || 0, 0, me.vz || 0); if (rr) rig.pv.set(rr.V.x, 0, rr.V.z); }
+      const w2 = CAM.follow; for (const a of ['x', 'y', 'z']) { rig.pv[a] += ((T0[a] - rig.pan2[a]) * w2 * w2 - (rig.pv[a] - (rr && a === 'x' ? .75 * rr.V.x : a === 'z' && rr ? Ocean.speed(me.x, me.z, rr.w) * .9 : 0)) * 2 * w2) * dt; rig.pan2[a] += rig.pv[a] * dt; }
+      { const o = me.x - rig.pan2.x, lim = W * .33; if (Math.abs(o) > lim) rig.pan2.x += (o - Math.sign(o) * lim) * (1 - Math.exp(-dt * 4)); }
+      const C = rig.pan2, sx = C.x + dir * CAM.dist * Math.sin(CAM.ahead), sz = Math.min(C.z + CAM.dist * Math.cos(CAM.ahead), Seabed.shoreZ(sx) + 15), land = Seabed.off(sx, sz) < 0 ? coast.height(sx, sz) + 3.2 : 0, S = V3(sx, Math.max(C.y + CAM.dist * Math.sin(CAM.up), land), sz);
+      rig.gy = (rig.gy || S.y) + (S.y - (rig.gy || S.y)) * (1 - Math.exp(-dt * 1.5)); S.y = Math.max(rig.gy, land - .6);
+      // both views as an angle and a distance from the surfer, so moving between them is a swing, not a slide
+      const at = V3(P.x, mix(P.y, 1, .4) + .5, P.z), A1 = cam.position.clone().sub(at), A2 = S.clone().sub(at), pol = v => [Math.atan2(v.x, v.z), Math.asin(clamp(v.y / v.length(), -1, 1)), Math.log(v.length())], a1 = pol(A1), a2 = pol(A2), arc = Math.sin(Math.PI * f) * (m === 'ride' ? 1 : .25), lean = near * (1 - f);
+      const az = mix(a1[0], a2[0], f) + dir * CAM.swing * arc + dir * .16 * lean, el = Math.max(.06, mix(a1[1], a2[1], f) - .07 * arc - .06 * lean), R0 = Math.exp(mix(a1[2], a2[2], f) - CAM.close * Math.max(lean, arc * .8));
+      const s0 = 2 * cam.position.distanceTo(aim) * Math.tan((rig.fov2 || rig.fov) * Math.PI / 360) * Math.exp(-CAM.close * .9 * Math.max(lean, arc * .8)), s1 = W / cam.aspect;
+      cam.position.set(at.x + Math.sin(az) * Math.cos(el) * R0, at.y + Math.sin(el) * R0, at.z + Math.cos(az) * Math.cos(el) * R0); aim.lerp(at, .75 * Math.max(lean, arc * .9)); aim.lerp(C, smooth(.15, 1, f)); if (!calm) aim.y += Math.sin(T * .7) * .04 * f;
+      const over = Ocean.surf(cam.position.x, cam.position.z).y + 1.4; if (cam.position.y < over) cam.position.y = over; rig.fov2 = clamp(2 * Math.atan(Math.exp(mix(Math.log(s0), Math.log(s1), f)) / 2 / cam.position.distanceTo(aim)) * 180 / Math.PI, 9, 60);
+    } else { rig.pan2 = null; rig.gy = 0; } }
   // Going under: the camera follows you down, looks up as the wave goes over, and comes back out behind you.
   const dive = me.dive > .22 && !me.diveOut || (me.diveOut && me.dive > .55), u0 = rig.under || 0; rig.under = clamp(u0 + dt * (dive ? 2.3 : -1.5), 0, 1); const sub = smooth(0, 1, rig.under);
   if (sub > 0) { const yw = me.yaw + 1.02, D = Math.max(1.6, Seabed.depth(me.x, me.z)), cx = P.x - Math.cos(yw) * 4.3, cz = P.z - Math.sin(yw) * 4.3, cy = Math.max(-D + .5, Math.min(-1.05, P.y - .35)), sh = (me.churn || 0) * me.dive * .05 * (calm ? 0 : 1);
@@ -1348,7 +1447,7 @@ function reading(dt) {
 const focus = new THREE.Vector2(0, 40), dense = new THREE.Vector2(70, 80); let crash = 0, burst = V3(0, 0, 0);
 const RIDE = .7;                                                             // on a wave the whole world runs a little slower, the way surf films do, so there is time to draw the line you meant
 function step(dt) {
-  G.pace = (G.pace || 1) + ((me.mode === 'ride' ? window.RIDE_ || RIDE : 1) - (G.pace || 1)) * (1 - Math.exp(-dt * 2.6)); dt *= G.pace;
+  G.pace = (G.pace || 1) + ((me.mode === 'ride' ? window.RIDE_ || (me.r && me.r.easy ? EASE.pace : RIDE) : 1) - (G.pace || 1)) * (1 - Math.exp(-dt * 2.6)); dt *= G.pace;
   G.t += dt; if (G.on) G.tOn += dt; weather(dt); if (sayT > 0 && (sayT -= dt) <= 0) show('say', false);
   Ocean.step(dt, now); hands(); button(); if (!G.on) In.x = In.y = 0, In.act = false; me.step(dt, In, G.t);
   const all = [me, her, him, kai]; locals.forEach(l => l.a.step(dt, l.think(dt, all), G.t)); all.forEach((a, i) => trails[i].draw(a.trail.length > 2 ? a.trail : null)); for (const f of fans) f.step(dt);
